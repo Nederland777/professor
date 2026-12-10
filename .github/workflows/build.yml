@@ -104,10 +104,16 @@ jobs:
         working-directory: ${{ env.SRC_DIR }}
         run: |
           npx cap sync android
-          if [ -f node_modules/@capacitor/file-transfer/android/build.gradle ]; then
-            sed -i 's/kotlin("android")/id "org.jetbrains.kotlin.android"/g' node_modules/@capacitor/file-transfer/android/build.gradle
-            sed -i "s/kotlin('android')/id 'org.jetbrains.kotlin.android'/g" node_modules/@capacitor/file-transfer/android/build.gradle
-          fi
+          node -e "
+            const fs = require('fs');
+            const f = 'node_modules/@capacitor/file-transfer/android/build.gradle';
+            if (fs.existsSync(f)) {
+              let s = fs.readFileSync(f, 'utf8');
+              s = s.replace(/kotlin\s*\{[\s\S]*?\}/g, '');
+              fs.writeFileSync(f, s);
+              console.log('Patched file-transfer build.gradle successfully');
+            }
+          "
 
       - name: Reapply Android metadata
         working-directory: ${{ env.SRC_DIR }}

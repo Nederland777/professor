@@ -1,4 +1,4 @@
-name: Auto Build APK
+name: Auto Build Capacitor APK
 
 on:
   push:
@@ -9,34 +9,49 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Скачивание репозитория
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Распаковка ZIP
+      - name: Unzip latest ZIP
         run: |
-          unzip -o *.zip -d project_src
-          if [ -f project_src/gradlew ]; then
+          LATEST_ZIP=$(ls -t *.zip | head -n 1)
+          echo "Unzipping $LATEST_ZIP"
+          unzip -o "$LATEST_ZIP" -d project_src
+          if [ -f project_src/package.json ]; then
             echo "SRC_DIR=project_src" >> $GITHUB_ENV
           else
-            SUBDIR=$(find project_src -maxdepth 2 -name "gradlew" -exec dirname {} \; | head -n 1)
+            SUBDIR=$(find project_src -maxdepth 3 -name "package.json" -exec dirname {} \; | head -n 1)
             echo "SRC_DIR=$SUBDIR" >> $GITHUB_ENV
           fi
 
-      - name: Настройка Java
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Сборка APK
+      - name: Install dependencies and Add Android
         working-directory: ${{ env.SRC_DIR }}
+        run: |
+          npm install
+          npm install @capacitor/android
+          npx cap add android || true
+          npx cap sync android
+
+      - name: Build APK
+        working-directory: ${{ env.SRC_DIR }}/android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Выгрузка готового APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Ready-APK
-          path: ${{ env.SRC_DIR }}/app/build/outputs/apk/debug/*.apk
+          path: ${{ env.SRC_DIR }}/android/app/build/outputs/apk/debug/*.apk
           

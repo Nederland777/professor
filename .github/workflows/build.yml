@@ -11,12 +11,17 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
-      - name: Unzip latest ZIP
+      - name: Unzip pushed ZIP
         run: |
-          LATEST_ZIP=$(ls -t *.zip | head -n 1)
-          echo "Unzipping $LATEST_ZIP"
-          unzip -o "$LATEST_ZIP" -d project_src
+          CHANGED_ZIP=$(git diff-tree --no-commit-id --name-only -r HEAD | grep '\.zip$' | head -n 1)
+          if [ -z "$CHANGED_ZIP" ]; then
+            CHANGED_ZIP=$(ls *.zip | head -n 1)
+          fi
+          echo "Unzipping $CHANGED_ZIP"
+          unzip -o "$CHANGED_ZIP" -d project_src
           if [ -f project_src/package.json ]; then
             echo "SRC_DIR=project_src" >> $GITHUB_ENV
           else
@@ -57,3 +62,4 @@ jobs:
         with:
           name: Ready-APK
           path: ${{ env.SRC_DIR }}/android/app/build/outputs/apk/debug/*.apk
+          

@@ -27,16 +27,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          CHANGED_ZIP="$(git diff-tree --no-commit-id --name-only -r HEAD | grep -E '\.zip$' | head -n 1 || true)"
+          CHANGED_ZIP="$(git diff-tree --no-commit-id --name-only -r HEAD | grep -E '\\.zip$' | head -n 1 || true)"
           if [ -z "$CHANGED_ZIP" ]; then
-            CHANGED_ZIP="$(find . -maxdepth 1 -type f -name '*.zip' -printf '%f\n' | sort | head -n 1)"
+            CHANGED_ZIP="$(find . -maxdepth 1 -type f -name 'professor-ai-2.4.2-rebuild.zip' -printf '%f\\n' | head -n 1)"
+          fi
+          if [ -z "$CHANGED_ZIP" ]; then
+            CHANGED_ZIP="$(find . -maxdepth 1 -type f -name '*.zip' -printf '%f\\n' | sort | head -n 1)"
           fi
           test -n "$CHANGED_ZIP"
+          echo "Selected ZIP: $CHANGED_ZIP"
           mkdir -p project_src
           unzip -q -o "$CHANGED_ZIP" -d project_src
 
-          # Accept either a ZIP containing the app directly or a repository ZIP
-          # that itself contains the versioned app ZIP.
           PACKAGE_JSON="$(find project_src -type f -name package.json -not -path '*/node_modules/*' | head -n 1 || true)"
           if [ -z "$PACKAGE_JSON" ]; then
             INNER_ZIP="$(find project_src -type f -name 'professor-ai-2.4.2-rebuild.zip' | head -n 1 || true)"
@@ -58,12 +60,13 @@ jobs:
         with:
           node-version: '22'
 
+      # Do not enable setup-java's Gradle cache here:
+      # Capacitor creates android/ only after the Java setup step.
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
-          cache: gradle
 
       - name: Install dependencies (keep native FileTransfer plugin)
         working-directory: ${{ env.SRC_DIR }}
@@ -95,7 +98,7 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
 
-      - name: Verify APK and print version
+      - name: Verify APK exists
         working-directory: ${{ env.SRC_DIR }}
         run: |
           APK=android/app/build/outputs/apk/debug/app-debug.apk
@@ -106,7 +109,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: professor-ai-2.4.2-debug-apk
+          name: professor-ai-debug-apk
           path: ${{ env.SRC_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          

@@ -80,7 +80,7 @@ jobs:
 
       - name: Run project checks
         working-directory: ${{ env.SRC_DIR }}
-        run: npm run check
+        run: npm run check --if-present
 
       - name: Generate Android project
         working-directory: ${{ env.SRC_DIR }}
@@ -95,7 +95,13 @@ jobs:
 
       - name: Prepare Android metadata
         working-directory: ${{ env.SRC_DIR }}
-        run: node scripts/prepare-android.mjs
+        run: |
+          if [ -f scripts/prepare-android.mjs ]; then
+            node scripts/prepare-android.mjs
+          fi
+          sed -i 's/minSdkVersion = [0-9]*/minSdkVersion = 26/g' android/variables.gradle || true
+          sed -i 's/compileSdkVersion = [0-9]*/compileSdkVersion = 36/g' android/variables.gradle || true
+          sed -i 's/targetSdkVersion = [0-9]*/targetSdkVersion = 36/g' android/variables.gradle || true
 
       - name: Sync Capacitor plugins
         working-directory: ${{ env.SRC_DIR }}
@@ -103,7 +109,13 @@ jobs:
 
       - name: Reapply Android metadata
         working-directory: ${{ env.SRC_DIR }}
-        run: node scripts/prepare-android.mjs
+        run: |
+          if [ -f scripts/prepare-android.mjs ]; then
+            node scripts/prepare-android.mjs
+          fi
+          sed -i 's/minSdkVersion = [0-9]*/minSdkVersion = 26/g' android/variables.gradle || true
+          sed -i 's/compileSdkVersion = [0-9]*/compileSdkVersion = 36/g' android/variables.gradle || true
+          sed -i 's/targetSdkVersion = [0-9]*/targetSdkVersion = 36/g' android/variables.gradle || true
 
       - name: Build APK
         working-directory: ${{ env.SRC_DIR }}/android

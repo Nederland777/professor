@@ -60,7 +60,7 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Fix package.json and Install dependencies
+      - name: Fix plugin version and Install dependencies
         working-directory: ${{ env.SRC_DIR }}
         run: |
           node -e "
@@ -68,10 +68,7 @@ jobs:
             const p = JSON.parse(fs.readFileSync('package.json'));
             for (const sec of ['dependencies', 'devDependencies']) {
               if (p[sec] && p[sec]['@capacitor/file-transfer']) {
-                delete p[sec]['@capacitor/file-transfer'];
-                if (!p[sec]['@capacitor/filesystem']) {
-                  p[sec]['@capacitor/filesystem'] = '^8.0.0';
-                }
+                p[sec]['@capacitor/file-transfer'] = 'latest';
               }
             }
             fs.writeFileSync('package.json', JSON.stringify(p, null, 2));
@@ -103,9 +100,14 @@ jobs:
           sed -i 's/compileSdkVersion = [0-9]*/compileSdkVersion = 36/g' android/variables.gradle || true
           sed -i 's/targetSdkVersion = [0-9]*/targetSdkVersion = 36/g' android/variables.gradle || true
 
-      - name: Sync Capacitor plugins
+      - name: Sync Capacitor plugins and patch FileTransfer Gradle
         working-directory: ${{ env.SRC_DIR }}
-        run: npx cap sync android
+        run: |
+          npx cap sync android
+          if [ -f node_modules/@capacitor/file-transfer/android/build.gradle ]; then
+            sed -i 's/kotlin("android")/id "org.jetbrains.kotlin.android"/g' node_modules/@capacitor/file-transfer/android/build.gradle
+            sed -i "s/kotlin('android')/id 'org.jetbrains.kotlin.android'/g" node_modules/@capacitor/file-transfer/android/build.gradle
+          fi
 
       - name: Reapply Android metadata
         working-directory: ${{ env.SRC_DIR }}

@@ -1,3 +1,4 @@
+
 name: Auto Build Capacitor APK
 
 on:
@@ -17,6 +18,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -27,48 +29,66 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          CHANGED_ZIP="$(git diff-tree --no-commit-id --name-only -r HEAD | grep -E '\\.zip$' | head -n 1 || true)"
+
+          echo "Searching for project ZIP..."
+
+          CHANGED_ZIP="$(find . -maxdepth 1 -type f -name 'professor-ai-2.4.2-rebuild.zip' -print -quit)"
+
           if [ -z "$CHANGED_ZIP" ]; then
-            CHANGED_ZIP="$(find . -maxdepth 1 -type f -name 'professor-ai-2.4.2-rebuild.zip' -printf '%f\\n' | head -n 1)"
+            CHANGED_ZIP="$(find . -maxdepth 1 -type f -name '*.zip' -print -quit)"
           fi
+
           if [ -z "$CHANGED_ZIP" ]; then
-            CHANGED_ZIP="$(find . -maxdepth 1 -type f -name '*.zip' -printf '%f\\n' | sort | head -n 1)"
+            echo "ERROR: No ZIP archive found in repository root!"
+            ls -la
+            exit 1
           fi
-          test -n "$CHANGED_ZIP"
-          echo "Selected ZIP: $CHANGED_ZIP"
+
+          echo "Selected ZIP: [$CHANGED_ZIP]"
+
+          if [ ! -f "$CHANGED_ZIP" ]; then
+            echo "ERROR: Selected ZIP does not exist!"
+            exit 1
+          fi
+
           mkdir -p project_src
+
+          unzip -t "$CHANGED_ZIP"
           unzip -q -o "$CHANGED_ZIP" -d project_src
 
-          PACKAGE_JSON="$(find project_src -type f -name package.json -not -path '*/node_modules/*' | head -n 1 || true)"
+          echo "Extracted files:"
+          find project_src -maxdepth 3 -type f | head -80
+
+          PACKAGE_JSON="$(find project_src -type f -name package.json -not -path '*/node_modules/*' -print -quit)"
+
           if [ -z "$PACKAGE_JSON" ]; then
-            INNER_ZIP="$(find project_src -type f -name 'professor-ai-2.4.2-rebuild.zip' | head -n 1 || true)"
-            if [ -z "$INNER_ZIP" ]; then
-              INNER_ZIP="$(find project_src -type f -name '*.zip' | sort | tail -n 1)"
-            fi
-            test -n "$INNER_ZIP"
-            mkdir -p project_src/extracted_app
-            unzip -q -o "$INNER_ZIP" -d project_src/extracted_app
-            PACKAGE_JSON="$(find project_src/extracted_app -type f -name package.json -not -path '*/node_modules/*' | head -n 1 || true)"
+            echo "ERROR: package.json not found!"
+            exit 1
           fi
-          test -n "$PACKAGE_JSON"
+
           SRC_DIR="$(dirname "$PACKAGE_JSON")"
+
+          if [ ! -f "$SRC_DIR/scripts/prepare-android.mjs" ]; then
+            echo "ERROR: prepare-android.mjs not found!"
+            exit 1
+          fi
+
           echo "SRC_DIR=$SRC_DIR" >> "$GITHUB_ENV"
-          echo "Building source directory: $SRC_DIR"
+
+          echo "Project directory: $SRC_DIR"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      # Do not enable setup-java's Gradle cache here:
-      # Capacitor creates android/ only after the Java setup step.
       - name: Setup Java
         uses: actions/setup-java@v5
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '21'
 
-      - name: Install dependencies (keep native FileTransfer plugin)
+      - name: Install dependencies
         working-directory: ${{ env.SRC_DIR }}
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
@@ -78,37 +98,54 @@ jobs:
 
       - name: Generate Android project
         working-directory: ${{ env.SRC_DIR }}
-        run: npx cap add android
+        shell: bash
+        run: |
+          set -euo pipefail
 
-      - name: Apply Android app version and permissions
+          if [ ! -d android ]; then
+            npx cap add android
+          else
+            echo "Android project already exists"
+          fi
+
+      - name: Prepare Android metadata
         working-directory: ${{ env.SRC_DIR }}
         run: node scripts/prepare-android.mjs
 
-      - name: Sync native plugins and web assets
+      - name: Sync Capacitor plugins
         working-directory: ${{ env.SRC_DIR }}
         run: npx cap sync android
 
-      - name: Re-apply Android metadata after sync
+      - name: Reapply Android metadata
         working-directory: ${{ env.SRC_DIR }}
         run: node scripts/prepare-android.mjs
 
-      - name: Build debug APK
+      - name: Build APK
         working-directory: ${{ env.SRC_DIR }}/android
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
 
-      - name: Verify APK exists
+      - name: Verify APK
         working-directory: ${{ env.SRC_DIR }}
         run: |
-          APK=android/app/build/outputs/apk/debug/app-debug.apk
-          test -s "$APK"
-          echo "APK artifact exists: $APK"
-          grep -nE 'version(Name|Code)' android/app/build.gradle || true
+          set -euo pipefail
+
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK was not generated!"
+            exit 1
+          fi
+
+          ls -lh "$APK"
+
+          echo "APK successfully generated!"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: professor-ai-debug-apk
+          name: Professor-AI-APK
           path: ${{ env.SRC_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 14

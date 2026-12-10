@@ -33,7 +33,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Install dependencies and Add Android
         working-directory: ${{ env.SRC_DIR }}
@@ -54,4 +54,3 @@ jobs:
         with:
           name: Ready-APK
           path: ${{ env.SRC_DIR }}/android/app/build/outputs/apk/debug/*.apk
-          

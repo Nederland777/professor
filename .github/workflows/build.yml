@@ -55,11 +55,10 @@ jobs:
           node-version: '22'
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
-          cache: gradle
 
       - name: Fix package.json and Install dependencies
         working-directory: ${{ env.SRC_DIR }}
@@ -128,3 +127,4 @@ jobs:
           path: ${{ env.SRC_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+defaults:

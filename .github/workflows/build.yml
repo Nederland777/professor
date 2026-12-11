@@ -31,11 +31,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_FILE="$(find . -maxdepth 1 -type f -name 'professor-ai-2.4.7-fixed.zip' -print -quit)"
-          if [ -z "$ZIP_FILE" ]; then
-            ZIP_FILE="$(find . -maxdepth 1 -type f -name '*.zip' -print -quit)"
+          ZIP_FILE="$(git diff-tree --no-commit-id --name-only -r HEAD -- '*.zip' | head -n 1 || true)"
+
+          if [ -z "$ZIP_FILE" ] || [ ! -f "$ZIP_FILE" ]; then
+            ZIP_FILE="$(ls -t *.zip 2>/dev/null | head -n 1 || true)"
           fi
-          if [ -n "$ZIP_FILE" ]; then
+
+          if [ -n "$ZIP_FILE" ] && [ -f "$ZIP_FILE" ]; then
             echo "Selected ZIP: [$ZIP_FILE]"
             unzip -t "$ZIP_FILE"
             mkdir -p "$GITHUB_WORKSPACE/project_src"
@@ -55,6 +57,7 @@ jobs:
             ls -la
             exit 1
           fi
+
           test -f "$SRC_DIR/package.json"
           test -f "$SRC_DIR/scripts/prepare-android.mjs"
           echo "SRC_DIR=$SRC_DIR" >> "$GITHUB_ENV"
@@ -73,7 +76,16 @@ jobs:
 
       - name: Install dependencies (keep native plugins)
         working-directory: ${{ env.SRC_DIR }}
-        run: npm install --no-audit --no-fund --legacy-peer-deps
+        run: |
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            if (pkg.dependencies && pkg.dependencies['@capacitor/file-transfer']) {
+              pkg.dependencies['@capacitor/file-transfer'] = '^2.0.0';
+            }
+            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2));
+          "
+          npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Verify native plugins
         working-directory: ${{ env.SRC_DIR }}
@@ -99,7 +111,9 @@ jobs:
 
       - name: Re-apply Android metadata after sync
         working-directory: ${{ env.SRC_DIR }}
-        run: node scripts/prepare-android.mjs
+        run: |
+          node scripts/prepare-android.mjs
+          sed -i 's/minSdkVersion = 24/minSdkVersion = 26/g; s/minSdkVersion 24/minSdkVersion 26/g; s/minSdk = 24/minSdk = 26/g' android/variables.gradle android/app/build.gradle 2>/dev/null || true
 
       - name: Verify native plugin registration
         working-directory: ${{ env.SRC_DIR }}

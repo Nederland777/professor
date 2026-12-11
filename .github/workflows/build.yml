@@ -63,9 +63,7 @@ jobs:
           fi
 
           find_pkg() {
-            find "$1" -type f -name package.json -not -path '*/node_modules/*' -not -path '*/__MACOSX/*' \
-
-              | awk -F/ '{print NF, $0}' | sort -n | sed -n '1p' | cut -d' ' -f2-
+            find "$1" -type f -name package.json -not -path '*/node_modules/*' -not -path '*/__MACOSX/*' | awk -F/ '{print NF, $0}' | sort -n | sed -n '1p' | cut -d' ' -f2-
           }
 
           if [ -n "$ZIP_FILE" ]; then

@@ -64,6 +64,7 @@ jobs:
 
           find_pkg() {
             find "$1" -type f -name package.json -not -path '*/node_modules/*' -not -path '*/__MACOSX/*' \
+
               | awk -F/ '{print NF, $0}' | sort -n | sed -n '1p' | cut -d' ' -f2-
           }
 
@@ -137,7 +138,17 @@ jobs:
 
       - name: Install dependencies (keep every plugin from package.json)
         working-directory: ${{ env.SRC_DIR }}
-        run: npm install --no-audit --no-fund --legacy-peer-deps
+        run: |
+          node <<'JS'
+          const fs = require('fs');
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          if (pkg.dependencies && pkg.dependencies['@capacitor/file-transfer'] === '^8.0.0') {
+            pkg.dependencies['@capacitor/file-transfer'] = '^2.0.0';
+            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2));
+            console.log('Patched @capacitor/file-transfer -> ^2.0.0');
+          }
+          JS
+          npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Verify dependencies are installed
         working-directory: ${{ env.SRC_DIR }}
@@ -234,22 +245,3 @@ jobs:
               rows.append(('✅' if ok else '❌', p.get('pkg', '?')))
               if not ok:
                   missing.append(p.get('pkg', '?'))
-          sm = os.environ.get('GITHUB_STEP_SUMMARY')
-          if sm:
-              with open(sm, 'a', encoding='utf-8') as fh:
-                  fh.write('### Native plugins inside the APK\n\n')
-                  for mark, pkg in rows:
-                      fh.write('- ' + mark + ' `' + pkg + '`\n')
-                  if missing:
-                      fh.write('\n**Not compiled into the APK (will not work):** ' + ', '.join(missing) + '\n')
-          if missing:
-              print('::warning title=Native plugin is not inside the APK::' + ', '.join(missing) + ' is listed in capacitor.plugins.json but its class was not compiled into the APK, so it will not work.')
-          PY
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: professor-ai-${{ env.APP_VERSION }}-debug-apk
-          path: ${{ env.SRC_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 30

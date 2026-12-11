@@ -31,10 +31,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # 1. Ищем ZIP-архив, загруженный в последнем коммите
           ZIP_FILE="$(git diff-tree --no-commit-id --name-only -r HEAD -- '*.zip' | head -n 1 || true)"
 
-          # 2. Если запуск ручной (workflow_dispatch), берем последний измененный ZIP в репозитории
           if [ -z "$ZIP_FILE" ] || [ ! -f "$ZIP_FILE" ]; then
             ZIP_FILE="$(ls -t *.zip 2>/dev/null | head -n 1 || true)"
           fi
@@ -81,7 +79,16 @@ jobs:
 
       - name: Install dependencies (keep native plugins)
         working-directory: ${{ env.SRC_DIR }}
-        run: npm install --no-audit --no-fund --legacy-peer-deps
+        run: |
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            if (pkg.dependencies && pkg.dependencies['@capacitor/file-transfer']) {
+              pkg.dependencies['@capacitor/file-transfer'] = '^2.0.0';
+            }
+            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2));
+          "
+          npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Verify native plugins
         working-directory: ${{ env.SRC_DIR }}

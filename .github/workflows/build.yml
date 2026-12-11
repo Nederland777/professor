@@ -31,11 +31,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_FILE="$(find . -maxdepth 1 -type f -name 'professor-ai-2.4.5-fixed.zip' -print -quit)"
-          if [ -z "$ZIP_FILE" ]; then
-            ZIP_FILE="$(find . -maxdepth 1 -type f -name '*.zip' -print -quit)"
+          # 1. Ищем ZIP-архив, загруженный в последнем коммите
+          ZIP_FILE="$(git diff-tree --no-commit-id --name-only -r HEAD -- '*.zip' | head -n 1 || true)"
+
+          # 2. Если запуск ручной (workflow_dispatch), берем последний измененный ZIP в репозитории
+          if [ -z "$ZIP_FILE" ] || [ ! -f "$ZIP_FILE" ]; then
+            ZIP_FILE="$(ls -t *.zip 2>/dev/null | head -n 1 || true)"
           fi
-          if [ -n "$ZIP_FILE" ]; then
+
+          if [ -n "$ZIP_FILE" ] && [ -f "$ZIP_FILE" ]; then
             echo "Selected ZIP: [$ZIP_FILE]"
             unzip -t "$ZIP_FILE"
             mkdir -p "$GITHUB_WORKSPACE/project_src"
@@ -55,8 +59,12 @@ jobs:
             ls -la
             exit 1
           fi
-          test -f "$SRC_DIR/package.json"
-          test -f "$SRC_DIR/scripts/prepare-android.mjs"
+
+          if [ ! -f "$SRC_DIR/scripts/prepare-android.mjs" ]; then
+            echo "ERROR: В выбранном архиве ($ZIP_FILE) отсутствует scripts/prepare-android.mjs"
+            exit 1
+          fi
+
           echo "SRC_DIR=$SRC_DIR" >> "$GITHUB_ENV"
           echo "Project source: $SRC_DIR"
 

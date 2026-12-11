@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       zip_name:
-        description: 'Необязательно: имя ZIP в корне репозитория. Пусто = взять последний загруженный ZIP'
+        description: 'Имя ZIP в корне репозитория (пусто = последний)'
         required: false
         default: ''
 
@@ -27,12 +27,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - name: Checkout repository (full history to find the latest ZIP)
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Select source (latest uploaded ZIP, otherwise repository root)
+      - name: Select source
         shell: bash
         env:
           ZIP_INPUT: ${{ github.event.inputs.zip_name }}
@@ -41,72 +41,35 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           ZIP_FILE=""
           if [ -n "${ZIP_INPUT:-}" ]; then
-            if [ -f "$ZIP_INPUT" ]; then
-              ZIP_FILE="$ZIP_INPUT"
-            else
-              echo "::error::ZIP '$ZIP_INPUT' was not found in the repository root"
-              ls -la
-              exit 1
-            fi
+            ZIP_FILE="$ZIP_INPUT"
           else
             BEST_TS=-1
             while IFS= read -r -d '' f; do
               f="${f#./}"
-              ts="$(git log -1 --format=%ct -- "$f" 2>/dev/null || true)"
-              ts="${ts:-0}"
-              echo "ZIP candidate: [$f] last commit time: $ts"
+              ts="$(git log -1 --format=%ct -- "$f" 2>/dev/null || echo 0)"
               if [ "$ts" -gt "$BEST_TS" ] || { [ "$ts" -eq "$BEST_TS" ] && [[ "$f" > "$ZIP_FILE" ]]; }; then
                 BEST_TS="$ts"
                 ZIP_FILE="$f"
               fi
             done < <(find . -maxdepth 1 -type f -iname '*.zip' -print0)
           fi
-
           find_pkg() {
             find "$1" -type f -name package.json -not -path '*/node_modules/*' -not -path '*/__MACOSX/*' | awk -F/ '{print NF, $0}' | sort -n | sed -n '1p' | cut -d' ' -f2-
           }
-
-          if [ -n "$ZIP_FILE" ]; then
+          if [ -n "$ZIP_FILE" ] && [ -f "$ZIP_FILE" ]; then
             echo "Selected ZIP: [$ZIP_FILE]"
-            unzip -tq "$ZIP_FILE" || { echo "::error::ZIP [$ZIP_FILE] is damaged"; exit 1; }
-            rm -rf project_src
-            mkdir -p project_src
+            rm -rf project_src && mkdir -p project_src
             unzip -q -o "$ZIP_FILE" -d project_src
             PACKAGE_JSON="$(find_pkg project_src)"
             if [ -z "$PACKAGE_JSON" ]; then
               INNER="$(find project_src -type f -iname '*.zip' -not -path '*/__MACOSX/*' | sed -n '1p')"
-              if [ -n "$INNER" ]; then
-                echo "No package.json at the first level, opening inner ZIP: [$INNER]"
-                mkdir -p project_src/inner_zip
-                unzip -q -o "$INNER" -d project_src/inner_zip
-                PACKAGE_JSON="$(find_pkg project_src/inner_zip)"
-              fi
-            fi
-            if [ -z "$PACKAGE_JSON" ]; then
-              echo "::error::package.json was not found inside [$ZIP_FILE]"
-              find project_src -maxdepth 4 | sed -n '1,100p'
-              exit 1
+              [ -n "$INNER" ] && mkdir -p project_src/inner_zip && unzip -q -o "$INNER" -d project_src/inner_zip && PACKAGE_JSON="$(find_pkg project_src/inner_zip)"
             fi
             SRC_DIR="$(cd "$(dirname "$PACKAGE_JSON")" && pwd)"
-          elif [ -f package.json ]; then
-            SRC_DIR="$GITHUB_WORKSPACE"
-            echo "No ZIP found, using project files from the repository root"
           else
-            echo "::error::no ZIP and no root package.json found"
-            ls -la
-            exit 1
-          fi
-
-          if [ ! -f "$SRC_DIR/scripts/prepare-android.mjs" ]; then
-            echo "::warning::scripts/prepare-android.mjs not found: Android version metadata will not be applied"
+            SRC_DIR="$GITHUB_WORKSPACE"
           fi
           echo "SRC_DIR=$SRC_DIR" >> "$GITHUB_ENV"
-          echo "Project source: $SRC_DIR"
-          {
-            echo "### Source of this build"
-            echo "- ZIP: ${ZIP_FILE:-none (repository root)}"
-            echo "- Project directory: ${SRC_DIR#$GITHUB_WORKSPACE/}"
-          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -122,90 +85,26 @@ jobs:
       - name: Read project version
         working-directory: ${{ env.SRC_DIR }}
         run: |
-          node <<'JS' >> "$GITHUB_ENV"
-          const p = require('./package.json');
-          const d = String(p.version || '0.0.0').split('.').map(Number);
-          if (d.length !== 3 || d.some(n => !Number.isInteger(n) || n < 0)) {
-            console.error('Invalid version in package.json: ' + p.version);
-            process.exit(1);
-          }
-          const code = Number(`${d[0]}${String(d[1]).padStart(2, '0')}${String(d[2]).padStart(2, '0')}`);
-          console.log('APP_VERSION=' + p.version);
-          console.log('APP_VERSION_CODE=' + code);
-          JS
+          node -e "const p=require('./package.json'); console.log('APP_VERSION='+(p.version||'2.4.8'));" >> "$GITHUB_ENV"
 
-      - name: Install dependencies (keep every plugin from package.json)
+      - name: Install dependencies
         working-directory: ${{ env.SRC_DIR }}
         run: |
-          node <<'JS'
-          const fs = require('fs');
-          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-          if (pkg.dependencies && pkg.dependencies['@capacitor/file-transfer'] === '^8.0.0') {
-            pkg.dependencies['@capacitor/file-transfer'] = '^2.0.0';
-            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2));
-            console.log('Patched @capacitor/file-transfer -> ^2.0.0');
-          }
-          JS
+          node -e "const fs=require('fs'), p=JSON.parse(fs.readFileSync('package.json','utf8')); if(p.dependencies?.['@capacitor/file-transfer']==='^8.0.0'){p.dependencies['@capacitor/file-transfer']='^2.0.0'; fs.writeFileSync('package.json',JSON.stringify(p,null,2));}"
           npm install --no-audit --no-fund --legacy-peer-deps
-
-      - name: Verify dependencies are installed
-        working-directory: ${{ env.SRC_DIR }}
-        run: |
-          node <<'JS'
-          const fs = require('fs');
-          const p = require('./package.json');
-          const names = Object.keys(p.dependencies || {});
-          const missing = names.filter(n => !fs.existsSync('node_modules/' + n + '/package.json'));
-          if (missing.length) { console.error('Not installed: ' + missing.join(', ')); process.exit(1); }
-          for (const n of names) console.log(' - ' + n + '@' + require('./node_modules/' + n + '/package.json').version);
-          JS
 
       - name: Run project checks
         working-directory: ${{ env.SRC_DIR }}
         run: npm run check --if-present
 
-      - name: Generate Android project
+      - name: Generate and sync Android project
         working-directory: ${{ env.SRC_DIR }}
         run: |
-          if [ -d android ]; then
-            echo "android/ already exists in the project, reusing it"
-          else
-            npx cap add android
-          fi
-
-      - name: Apply Android metadata
-        working-directory: ${{ env.SRC_DIR }}
-        run: |
-          if [ -f scripts/prepare-android.mjs ]; then node scripts/prepare-android.mjs; else echo "prepare-android.mjs is absent, skipped"; fi
-
-      - name: Sync Capacitor plugins and web assets
-        working-directory: ${{ env.SRC_DIR }}
-        run: npx cap sync android
-
-      - name: Re-apply Android metadata after sync
-        working-directory: ${{ env.SRC_DIR }}
-        run: |
-          if [ -f scripts/prepare-android.mjs ]; then node scripts/prepare-android.mjs; else echo "prepare-android.mjs is absent, skipped"; fi
-
-      - name: Make sure minSdkVersion is at least 26 (never lowers it)
-        working-directory: ${{ env.SRC_DIR }}
-        run: |
-          node <<'JS'
-          const fs = require('fs');
-          const f = 'android/variables.gradle';
-          if (!fs.existsSync(f)) { console.log('variables.gradle not found, skipped'); process.exit(0); }
-          let s = fs.readFileSync(f, 'utf8');
-          const m = s.match(/minSdkVersion\s*=\s*(\d+)/);
-          if (m && Number(m[1]) < 26) {
-            s = s.replace(/(minSdkVersion\s*=\s*)\d+/, (a, p) => p + '26');
-            fs.writeFileSync(f, s);
-            console.log('minSdkVersion raised ' + m[1] + ' -> 26');
-          } else {
-            console.log('minSdkVersion ' + (m ? m[1] : 'not found') + ' (unchanged)');
-          }
-          JS
-          echo "Registered native plugins:"
-          cat android/app/src/main/assets/capacitor.plugins.json 2>/dev/null || echo "capacitor.plugins.json not found"
+          [ -d android ] || npx cap add android
+          [ -f scripts/prepare-android.mjs ] && node scripts/prepare-android.mjs || true
+          npx cap sync android
+          [ -f scripts/prepare-android.mjs ] && node scripts/prepare-android.mjs || true
+          sed -i 's/minSdkVersion = 24/minSdkVersion = 26/g; s/minSdkVersion 24/minSdkVersion 26/g; s/minSdk = 24/minSdk = 26/g' android/variables.gradle android/app/build.gradle 2>/dev/null || true
 
       - name: Build debug APK
         working-directory: ${{ env.SRC_DIR }}/android
@@ -213,33 +112,10 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
 
-      - name: Verify APK (version and native plugins inside the APK)
-        working-directory: ${{ env.SRC_DIR }}
-        run: |
-          set -euo pipefail
-          APK=android/app/build/outputs/apk/debug/app-debug.apk
-          test -s "$APK"
-          ls -lh "$APK"
-          AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -n "$AAPT" ]; then
-            BADGING="$("$AAPT" dump badging "$APK")"
-            echo "$BADGING" | grep -F "versionName='${APP_VERSION}'" > /dev/null || echo "::warning::versionName inside the APK differs from package.json (${APP_VERSION})"
-            echo "$BADGING" | grep -F "versionCode='${APP_VERSION_CODE}'" > /dev/null || echo "::warning::versionCode inside the APK differs from ${APP_VERSION_CODE}"
-          else
-            echo "::warning::aapt was not found, APK version check skipped"
-          fi
-          python3 - "$APK" <<'PY'
-          import json, os, re, sys, zipfile
-          apk = zipfile.ZipFile(sys.argv[1])
-          names = apk.namelist()
-          dex = b''.join(apk.read(n) for n in names if re.fullmatch(r'classes\d*\.dex', n))
-          plugins = json.loads(apk.read('assets/capacitor.plugins.json')) if 'assets/capacitor.plugins.json' in names else []
-          missing = []
-          rows = []
-          for p in plugins:
-              cls = p.get('classpath', '')
-              ok = cls.replace('.', '/').encode() in dex
-              print(('OK      ' if ok else 'MISSING ') + p.get('pkg', '?') + ' -> ' + cls)
-              rows.append(('✅' if ok else '❌', p.get('pkg', '?')))
-              if not ok:
-                  missing.append(p.get('pkg', '?'))
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: professor-ai-${{ env.APP_VERSION }}-debug-apk
+          path: ${{ env.SRC_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30

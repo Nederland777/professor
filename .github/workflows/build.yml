@@ -5,145 +5,134 @@ on:
     paths:
       - '*.zip'
       - '.github/workflows/build.yml'
+      - 'package.json'
+      - 'www/**'
+      - 'scripts/**'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: professor-android-${{ github.ref }}
+  group: professor-ai-android-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 2
 
-      - name: Select and extract project ZIP
+      - name: Select source directory (repository or ZIP)
         shell: bash
         run: |
           set -euo pipefail
-          CHANGED_ZIP="$(git diff-tree --no-commit-id --name-only -r HEAD | grep -E '\.zip$' | head -n 1 || true)"
-          if [ -z "$CHANGED_ZIP" ]; then
-            CHANGED_ZIP="$(find . -maxdepth 1 -type f -name '*.zip' -printf '%T@ %f\n' | sort -nr | head -n 1 | cut -d' ' -f2-)"
+          ZIP_FILE="$(find . -maxdepth 1 -type f -name 'professor-ai-2.4.5-fixed.zip' -print -quit)"
+          if [ -z "$ZIP_FILE" ]; then
+            ZIP_FILE="$(find . -maxdepth 1 -type f -name '*.zip' -print -quit)"
           fi
-          test -n "$CHANGED_ZIP"
-          echo "Selected ZIP: $CHANGED_ZIP"
-          mkdir -p project_src
-          unzip -q -o "$CHANGED_ZIP" -d project_src
-
-          PACKAGE_JSON="$(find project_src -type f -name package.json -not -path '*/node_modules/*' | head -n 1 || true)"
-          if [ -z "$PACKAGE_JSON" ]; then
-            INNER_ZIP="$(find project_src -type f -name '*.zip' | sort | tail -n 1 || true)"
-            test -n "$INNER_ZIP"
-            mkdir -p project_src/extracted_app
-            unzip -q -o "$INNER_ZIP" -d project_src/extracted_app
-            PACKAGE_JSON="$(find project_src/extracted_app -type f -name package.json -not -path '*/node_modules/*' | head -n 1 || true)"
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Selected ZIP: [$ZIP_FILE]"
+            unzip -t "$ZIP_FILE"
+            mkdir -p "$GITHUB_WORKSPACE/project_src"
+            unzip -q -o "$ZIP_FILE" -d "$GITHUB_WORKSPACE/project_src"
+            PACKAGE_JSON="$(find "$GITHUB_WORKSPACE/project_src" -type f -name package.json -not -path '*/node_modules/*' -print -quit)"
+            if [ -z "$PACKAGE_JSON" ]; then
+              echo "ERROR: package.json was not found inside the ZIP"
+              find "$GITHUB_WORKSPACE/project_src" -maxdepth 4 -type f | head -100
+              exit 1
+            fi
+            SRC_DIR="$(dirname "$PACKAGE_JSON")"
+          elif [ -f package.json ]; then
+            SRC_DIR="$GITHUB_WORKSPACE"
+            echo "Using project files from repository root"
+          else
+            echo "ERROR: no source ZIP or root package.json found"
+            ls -la
+            exit 1
           fi
-          test -n "$PACKAGE_JSON"
-          SRC_DIR="$(dirname "$PACKAGE_JSON")"
+          test -f "$SRC_DIR/package.json"
+          test -f "$SRC_DIR/scripts/prepare-android.mjs"
           echo "SRC_DIR=$SRC_DIR" >> "$GITHUB_ENV"
-          echo "Building source directory: $SRC_DIR"
+          echo "Project source: $SRC_DIR"
 
-      - name: Setup Node.js
+      - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Setup Java
+      - name: Set up Java
         uses: actions/setup-java@v5
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '21'
 
-      - name: Fix plugin version and Install dependencies
+      - name: Install dependencies (keep native plugins)
+        working-directory: ${{ env.SRC_DIR }}
+        run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Verify native plugins
         working-directory: ${{ env.SRC_DIR }}
         run: |
-          node -e "
-            const fs = require('fs');
-            const p = JSON.parse(fs.readFileSync('package.json'));
-            for (const sec of ['dependencies', 'devDependencies']) {
-              if (p[sec] && p[sec]['@capacitor/file-transfer']) {
-                p[sec]['@capacitor/file-transfer'] = 'latest';
-              }
-            }
-            fs.writeFileSync('package.json', JSON.stringify(p, null, 2));
-          "
-          npm install --legacy-peer-deps --no-audit --no-fund
+          node -e "const p=require('./package.json'); for (const n of ['@capacitor/file-transfer','@capacitor/filesystem','@capgo/capacitor-file-picker','@capgo/capacitor-llm']) if(!p.dependencies?.[n]) throw new Error('Missing dependency: '+n)"
+          npm ls @capacitor/file-transfer @capacitor/filesystem @capgo/capacitor-file-picker @capgo/capacitor-llm --depth=0
 
       - name: Run project checks
         working-directory: ${{ env.SRC_DIR }}
-        run: npm run check --if-present
+        run: npm run check
 
       - name: Generate Android project
         working-directory: ${{ env.SRC_DIR }}
-        shell: bash
+        run: npx cap add android
+
+      - name: Apply Android metadata
+        working-directory: ${{ env.SRC_DIR }}
+        run: node scripts/prepare-android.mjs
+
+      - name: Sync Capacitor plugins and web assets
+        working-directory: ${{ env.SRC_DIR }}
+        run: npx cap sync android
+
+      - name: Re-apply Android metadata after sync
+        working-directory: ${{ env.SRC_DIR }}
+        run: node scripts/prepare-android.mjs
+
+      - name: Verify native plugin registration
+        working-directory: ${{ env.SRC_DIR }}
         run: |
           set -euo pipefail
-          if [ ! -d android ]; then
-            npx cap add android
-          else
-            echo "Android project already exists"
-          fi
+          grep -R -E 'FileTransfer|Filesystem|CapgoFilePicker|LLMPlugin' android/app/src/main android/capacitor-cordova-android-plugins 2>/dev/null || {
+            echo 'Native plugin registration was not found'
+            exit 1
+          }
 
-      - name: Prepare Android metadata
-        working-directory: ${{ env.SRC_DIR }}
-        run: |
-          if [ -f scripts/prepare-android.mjs ]; then
-            node scripts/prepare-android.mjs
-          fi
-          sed -i 's/minSdkVersion = [0-9]*/minSdkVersion = 26/g' android/variables.gradle || true
-          sed -i 's/compileSdkVersion = [0-9]*/compileSdkVersion = 36/g' android/variables.gradle || true
-          sed -i 's/targetSdkVersion = [0-9]*/targetSdkVersion = 36/g' android/variables.gradle || true
-
-      - name: Sync Capacitor plugins and patch FileTransfer Gradle
-        working-directory: ${{ env.SRC_DIR }}
-        run: |
-          npx cap sync android
-          node -e "
-            const fs = require('fs');
-            const f = 'node_modules/@capacitor/file-transfer/android/build.gradle';
-            if (fs.existsSync(f)) {
-              let s = fs.readFileSync(f, 'utf8');
-              s = s.replace(/kotlin\s*\{[\s\S]*?\}/g, '');
-              fs.writeFileSync(f, s);
-              console.log('Patched file-transfer build.gradle successfully');
-            }
-          "
-
-      - name: Reapply Android metadata
-        working-directory: ${{ env.SRC_DIR }}
-        run: |
-          if [ -f scripts/prepare-android.mjs ]; then
-            node scripts/prepare-android.mjs
-          fi
-          sed -i 's/minSdkVersion = [0-9]*/minSdkVersion = 26/g' android/variables.gradle || true
-          sed -i 's/compileSdkVersion = [0-9]*/compileSdkVersion = 36/g' android/variables.gradle || true
-          sed -i 's/targetSdkVersion = [0-9]*/targetSdkVersion = 36/g' android/variables.gradle || true
-
-      - name: Build APK
+      - name: Build debug APK
         working-directory: ${{ env.SRC_DIR }}/android
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
 
-      - name: Verify APK
+      - name: Verify APK version
         working-directory: ${{ env.SRC_DIR }}
-        shell: bash
         run: |
           set -euo pipefail
-          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
           test -s "$APK"
+          AAPT=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)
+          test -n "$AAPT"
+          BADGING=$("$AAPT" dump badging "$APK")
+          echo "$BADGING" | grep -F "versionName='2.4.5'"
+          echo "$BADGING" | grep -F "versionCode='20405'"
           ls -lh "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Professor-AI-APK
+          name: professor-ai-2.4.5-debug-apk
           path: ${{ env.SRC_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
